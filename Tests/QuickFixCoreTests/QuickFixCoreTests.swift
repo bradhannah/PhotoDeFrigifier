@@ -604,9 +604,13 @@ private func reviewed(_ at: Date, _ change: (inout AssetRecord) -> Void) -> Asse
   #expect(abs(oneMoreReport.fractionReviewed - 5.0 / 11) < 1e-9)
   #expect(ProgressReport(days: [], tally: OutcomeTally(), activeSeconds: 0, libraryCount: 0, notReviewed: 0).fractionReviewed == 0)
   #expect(report.activeSeconds == 310)
-  #expect(report.days[0].perMinute == 2 / (210.0 / 60))
-  #expect(report.perMinute == 4 / (310.0 / 60))
-  #expect(report.secondsLeft == 7 / (4 / (310.0 / 60)) * 60)
+  // Worked out as typed values first: inside #expect, Swift 6.3 gives up type-checking this arithmetic.
+  let firstDayPace: Double = 2 / (210.0 / 60)
+  let pace: Double = 4 / (310.0 / 60)
+  let secondsLeft: Double = 7 / pace * 60
+  #expect(report.days[0].perMinute == firstDayPace)
+  #expect(report.perMinute == pace)
+  #expect(report.secondsLeft == secondsLeft)
   #expect(ReviewStats.perMinute(50, 59) == nil)  // under a minute is too little to go on
 
   // Day 2 reviewed two photos, but only d for the first time.

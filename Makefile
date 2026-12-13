@@ -14,11 +14,18 @@ INSTALL_DIR ?= /Applications
 # The README pictures (make screenshots): drawn into SHOTS_DIR, then the three the README uses go to docs/.
 SHOTS_DIR := .build/screenshots
 APPEARANCE ?= dark
+# Releases (make release-macos, make cask-pin). The version is the app's own, from its Info.plist. The cask always
+# installs the Apple silicon archive, whatever Mac the pin is run on.
+VERSION = $(shell /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Config/PhotoDeFrigifier-Info.plist)
+DIST_DIR := dist
+RELEASE_ARCHIVE := $(DIST_DIR)/PhotoDeFrigifier-macos-$(shell uname -m).zip
+CASK := Casks/photodefrigifier.rb
+CASK_ASSET := PhotoDeFrigifier-macos-arm64.zip
 
 .DEFAULT_GOAL := help
 
 .PHONY: help doctor build build-release test format format-check plist-check check package validate-bundle run \
-	install screenshots screenshots-ready install-skills uninstall-skills open-project clean
+	install release-macos cask-pin screenshots screenshots-ready install-skills uninstall-skills open-project clean
 
 help: ## Show common project operations.
 	@printf "PhotoDeFrigifier\n\n"
@@ -29,6 +36,8 @@ help: ## Show common project operations.
 	@printf "  make package           Assemble and sign .build/apps/PhotoDeFrigifier.app\n"
 	@printf "  make format            Apply swift-format (make format-check only reports)\n"
 	@printf "  make screenshots       Redraw the README pictures (needs ALBUM=... and PHOTO=...)\n"
+	@printf "  make release-macos     Zip the signed app into dist/ with its checksum, as a release carries it\n"
+	@printf "  make cask-pin          Point the Homebrew cask at a published release (see HOMEBREW.md)\n"
 	@printf "  make install-skills    Link skills/* into ~/.claude/skills so every Claude session can use them\n"
 	@printf "  make uninstall-skills  Remove those links\n"
 	@printf "  make clean             Remove build output\n"
@@ -89,6 +98,31 @@ install: package ## Copy the app into INSTALL_DIR (default: /Applications), repl
 	ditto "$(MAIN_APP)" "$(INSTALL_DIR)/PhotoDeFrigifier.app"
 	@printf "Installed %s\n" "$(INSTALL_DIR)/PhotoDeFrigifier.app"
 
+# What a GitHub release carries and the Homebrew cask downloads. The archive is opened again and its signature
+# checked, so a release can't carry an app that macOS would call damaged.
+release-macos: validate-bundle ## Zip the signed app into dist/ with its checksum.
+	rm -rf "$(DIST_DIR)"
+	mkdir -p "$(DIST_DIR)"
+	ditto -c -k --norsrc --noqtn --keepParent "$(MAIN_APP)" "$(RELEASE_ARCHIVE)"
+	@opened=$$(mktemp -d) && ditto -x -k "$(RELEASE_ARCHIVE)" "$$opened" \
+		&& codesign --verify --deep --strict "$$opened/PhotoDeFrigifier.app"; status=$$?; rm -rf "$$opened"; exit $$status
+	cd "$(DIST_DIR)" && shasum -a 256 "$(notdir $(RELEASE_ARCHIVE))" | tee "$(notdir $(RELEASE_ARCHIVE)).sha256"
+	@printf "Version %s is in %s\n" "$(VERSION)" "$(RELEASE_ARCHIVE)"
+
+# Run after a release is published. The checksum comes from GitHub's own record of the published archive, never
+# from a local build, so the cask can't name a file that differs from the one people download.
+cask-pin: ## Point the Homebrew cask at a published release: make cask-pin [VERSION=x.y.z]
+	@digest=$$(gh release view "v$(VERSION)" --json assets \
+		--jq '.assets[] | select(.name == "$(CASK_ASSET)") | .digest') || exit 1; \
+	sha="$${digest#sha256:}"; \
+	if [ "$${#sha}" -ne 64 ]; then \
+		printf "Release v%s has no %s with a SHA-256 digest. Is it published?\n" "$(VERSION)" "$(CASK_ASSET)"; \
+		exit 1; \
+	fi; \
+	sed -i '' -E -e 's/^  version "[^"]*"/  version "$(VERSION)"/' \
+		-e "s/^  sha256 \"[^\"]*\"/  sha256 \"$$sha\"/" "$(CASK)" \
+		&& printf "%s now installs v%s (sha256 %s)\n" "$(CASK)" "$(VERSION)" "$$sha"
+
 # The app draws its own pictures (read-only: nothing changes in Photos or the review store). The review screen
 # shows one photo of yours, so you say which: ALBUM is an album's title, PHOTO a file name in it or its number.
 screenshots: screenshots-ready package ## Redraw the README pictures: make screenshots ALBUM="<album title>" PHOTO=<file name>
@@ -138,4 +172,4 @@ open-project: ## Open the Swift package in Xcode.
 
 clean: ## Remove build products.
 	swift package clean
-	rm -rf "$(APP_BUILD_DIR)"
+	rm -rf "$(APP_BUILD_DIR)" "$(DIST_DIR)"
