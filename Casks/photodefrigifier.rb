@@ -1,6 +1,6 @@
 cask "photodefrigifier" do
   version "0.3.0"
-  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+  sha256 "60c24aa994d05ab71bafcab7dc816bcb3529b157606010a5979ca0a48256db8d"
 
   url "https://github.com/bradhannah/PhotoDeFrigifier/releases/download/v#{version}/PhotoDeFrigifier-macos-arm64.zip"
   name "PhotoDeFrigifier"
