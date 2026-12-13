@@ -14,6 +14,7 @@ A SwiftUI macOS app (macOS 26, Swift 6.2 tools, SwiftPM only) for one-photo-at-a
   - `--album "<title>"`: work through that album and name no other album on the review screen. `--photo <file name or number>` picks the photo `review.png` shows, and `--contact-sheet yes` also draws the album as numbered grids to choose from.
 - `make screenshots ALBUM="<title>" PHOTO=<file name>`: redraws the README pictures in `docs/` with those options.
 - `make release-macos`: zips the signed app into `dist/` with its checksum, as a GitHub release carries it. `make cask-pin` copies a published release's version and checksum into `Casks/photodefrigifier.rb`. The steps of a release are in `HOMEBREW.md`.
+- **GitHub builds with its own Xcode, which can be older than this Mac's** (Xcode 26.6 with Swift 6.3 in December 2026, against Xcode 27 with Swift 6.4 here). Code that compiles here can fail there, usually on an expression its type-checker gives up on. `make check` passing here doesn't settle it: the pull request's `build-and-release-macos` check does.
 - **Each new build stops at macOS's Photos prompt.** The app is ad-hoc signed, so a rebuilt app is a stranger to macOS, and its first launch waits until the user clicks Allow. A `--self-check` or `--snapshot` run that writes nothing and doesn't quit is waiting on that: tell the user, don't start another. The app must not be running twice.
 
 ## Rules

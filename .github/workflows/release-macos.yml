@@ -1,8 +1,9 @@
 name: Release macOS App
 
 # A v* tag builds the app and publishes it as a GitHub release, which the Homebrew cask then downloads.
-# A manual run, or a pull request that changes how the app is packaged, builds and uploads the archive
-# to the run's own page, and publishes nothing.
+# A manual run, or a pull request that changes the code or how the app is packaged, builds and uploads
+# the archive to the run's own page, and publishes nothing. The runner's Xcode can be older than the one
+# the code was written with, so this is where a compile error that only it reports shows up.
 on:
   push:
     tags:
@@ -13,6 +14,8 @@ on:
       - "Makefile"
       - "Package.swift"
       - "Config/**"
+      - "Sources/**"
+      - "Tests/**"
   workflow_dispatch:
 
 permissions:

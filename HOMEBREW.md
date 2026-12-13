@@ -37,45 +37,46 @@ A Developer ID signature with notarisation would remove both the quarantine step
 Release from `main` with a clean tree. A tag and the files of a published release are never replaced: if something is wrong, release a new patch version.
 
 1. **Set the version.** Change `CFBundleShortVersionString` and `CFBundleVersion` in `Config/PhotoDeFrigifier-Info.plist`, and get that onto `main`.
-2. **Check it.**
+2. **Check it here.**
 
    ```sh
    make check
    ```
 
-3. **Tag and push.** The tag must be `v` followed by the app's version.
+3. **Check it on GitHub.** This builds the archive there, uploads it to the run's own page, and publishes nothing. GitHub's Xcode can be older than yours, so code that builds here can fail there, and a tag whose build fails is spent: the fix would need a new patch version.
+
+   ```sh
+   gh workflow run release-macos.yml
+   gh run watch
+   ```
+
+   A pull request that changes the code or the packaging gets the same trial build as its check. If the last pull request merged into `main` passed it and nothing has been pushed since, you can skip this step.
+
+4. **Tag and push.** The tag must be `v` followed by the app's version.
 
    ```sh
    git tag v0.3.1
    git push origin v0.3.1
    ```
 
-4. **Wait for the release.** The tag starts `.github/workflows/release-macos.yml`. It checks that the tag matches the app's version, runs the tests, builds the app, and publishes `PhotoDeFrigifier-macos-arm64.zip` and its checksum as a GitHub release.
+5. **Wait for the release.** The tag starts `.github/workflows/release-macos.yml`. It checks that the tag matches the app's version, runs the tests, builds the app, and publishes `PhotoDeFrigifier-macos-arm64.zip` and its checksum as a GitHub release.
 
    ```sh
    gh run watch
    ```
 
-5. **Point the cask at it.** This copies the version and the checksum GitHub recorded for the published archive into `Casks/photodefrigifier.rb`. Commit that file and push it to `main`.
+6. **Point the cask at it.** This copies the version and the checksum GitHub recorded for the published archive into `Casks/photodefrigifier.rb`. Commit that file and push it to `main`.
 
    ```sh
    make cask-pin
    ```
 
-6. **Check the upgrade.**
+7. **Check the upgrade.**
 
    ```sh
    brew update
    brew upgrade --cask photodefrigifier
    ```
-
-To try the build without publishing anything, start the workflow by hand. It uploads the archive to the run's own page.
-
-```sh
-gh workflow run release-macos.yml
-```
-
-A pull request that changes the workflow, the `Makefile`, `Package.swift` or `Config/` gets the same trial build.
 
 `make release-macos` builds the same archive locally, into `dist/`.
 
