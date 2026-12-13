@@ -13,6 +13,7 @@ A SwiftUI macOS app (macOS 26, Swift 6.2 tools, SwiftPM only) for one-photo-at-a
   - `--appearance light` for the other appearance.
   - `--album "<title>"`: work through that album and name no other album on the review screen. `--photo <file name or number>` picks the photo `review.png` shows, and `--contact-sheet yes` also draws the album as numbered grids to choose from.
 - `make screenshots ALBUM="<title>" PHOTO=<file name>`: redraws the README pictures in `docs/` with those options.
+- `make release-macos`: zips the signed app into `dist/` with its checksum, as a GitHub release carries it. `make cask-pin` copies a published release's version and checksum into `Casks/photodefrigifier.rb`. The steps of a release are in `HOMEBREW.md`.
 - **Each new build stops at macOS's Photos prompt.** The app is ad-hoc signed, so a rebuilt app is a stranger to macOS, and its first launch waits until the user clicks Allow. A `--self-check` or `--snapshot` run that writes nothing and doesn't quit is waiting on that: tell the user, don't start another. The app must not be running twice.
 
 ## Rules
@@ -26,6 +27,9 @@ A SwiftUI macOS app (macOS 26, Swift 6.2 tools, SwiftPM only) for one-photo-at-a
 - **Keep QuickFixCore free of PhotoKit** so it stays testable.
 - **The review store format** is documented in `skills/photo-review-store/SKILL.md`. If you change `ReviewStoreData` or `AssetRecord`, update that file, keep decoding tolerant of missing fields, and bump `ReviewStoreData.currentVersion` for incompatible changes.
 - **Pictures of the app show the user's photos and numbers.** The repo is public, so nothing drawn from the library goes into it unseen. The window pictures, the album picker, the delete review and the contact sheets are never published. A `review.png` is only for the README when it was drawn with `--album` and `--photo` from an album the user named for that (their game development or city photos, never a photo of a person), and you have looked at it. The user decides what's committed.
+- **A published release is never replaced.** Don't move a tag, and don't publish different files for a version that is already out: release a new patch version instead. Pushing a `v*` tag publishes a release, so only do it when asked.
+- **The cask's `zap` must not list the review store** (`~/Library/Application Support/PhotoDeFrigifier`).
+- **Testing the cask with Homebrew changes the user's Homebrew.** Use a throwaway local tap and `--appdir` pointing at a scratch folder, never `/Applications`. Set `HOMEBREW_NO_AUTO_UPDATE=1` and `HOMEBREW_NO_AUTOREMOVE=1` first: without the second, `brew uninstall` also removes any formulae Homebrew considers unneeded. Never run `--zap` in a test, since it would trash the real app's preferences. Afterwards remove the tap, its trust entries and the cached download.
 - **`COOKIE.secret`** in the repo root is the user's old Amazon session file. It is gitignored. Never read it.
 
 ## Skills

@@ -72,6 +72,20 @@ A Mac app for quick, repeatable clean-up of an Apple Photos library. It shows on
 
 The review store is `~/Library/Application Support/PhotoDeFrigifier/review-store.json`, with `actions.jsonl` as an append-only history. Each launch that changes something first copies the store into a `backups` folder beside it (named for when that state was saved; the newest 20 are kept). The format is in [skills/photo-review-store/SKILL.md](skills/photo-review-store/SKILL.md).
 
+## Install with Homebrew
+
+```sh
+brew tap bradhannah/photodefrigifier https://github.com/bradhannah/PhotoDeFrigifier
+brew install --cask bradhannah/photodefrigifier/photodefrigifier
+```
+
+- **Requirements:** macOS 26 on Apple silicon.
+- **Not notarised:** the app is signed ad hoc, so the cask takes macOS's quarantine flag off it to let it open.
+- **Upgrades:** `brew upgrade --cask photodefrigifier`. macOS asks for Photos access again after each one.
+- **Your review store is kept** when you upgrade or uninstall, even with `--zap`.
+
+[HOMEBREW.md](HOMEBREW.md) has the details, and how a release is made.
+
 ## Build and run
 
 ```sh
@@ -114,6 +128,7 @@ The pictures at the top of this page were made that way. `make screenshots ALBUM
 | `Sources/PhotoDeFrigifierApp` | SwiftUI app: `PhotoLibrary` (all PhotoKit access), `ReviewModel` (actions, undo, keys), views and sheets. |
 | `Tests/QuickFixCoreTests` | Swift Testing suite. |
 | `docs/` | The pictures at the top of this page. |
+| `Casks/`, `HOMEBREW.md` | The Homebrew cask, and how a release is made. |
 | `skills/` | Reusable Claude skills from the Amazon → Apple Photos migration (below). |
 
 ## Claude skills
