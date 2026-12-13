@@ -194,7 +194,8 @@ public struct ActionLogEntry: Codable, Sendable, Equatable {
   public var at: Date
   public var asset: String
   public var filename: String?
-  /// verdict, flag, unflag, date, rotate, favorite, delete, export, skip, note, undo
+  /// verdict, flag, unflag, archive, hide, date, rotate, favorite, delete, export, skip, note, album-add,
+  /// album-remove, album-create, keyword (a background keyword write that failed), undo
   public var action: String
   public var before: String?
   public var after: String?

@@ -25,17 +25,14 @@ public enum QueueBuilder {
     candidates: [AssetSummary], records: [String: AssetRecord], pass: PassState, order: ReviewOrder,
     skipInOrder: Bool
   ) -> QueueSnapshot {
-    var eligible: [AssetSummary] = []
-    eligible.reserveCapacity(candidates.count)
+    var total = 0
     var done = 0
     var open: [AssetSummary] = []
     for asset in candidates {
-      let record = records[asset.id]
-      if record?.deletedAt != nil { continue }
-      let reviewedThisPass = record?.reviewed(since: pass.startedAt) ?? false
-      if skipInOrder, record?.verdict == .inOrder || record?.verdict == .archived, !reviewedThisPass { continue }
-      eligible.append(asset)
-      if reviewedThisPass { done += 1 } else { open.append(asset) }
+      let standing = standing(records[asset.id], pass: pass, skipInOrder: skipInOrder)
+      guard standing.inPass else { continue }
+      total += 1
+      if standing.done { done += 1 } else { open.append(asset) }
     }
 
     switch order {
@@ -54,7 +51,41 @@ public enum QueueBuilder {
       let back = ids.filter { skippedOrder[$0] != nil }.sorted { skippedOrder[$0]! < skippedOrder[$1]! }
       ids = front + back
     }
-    return QueueSnapshot(remaining: ids, total: eligible.count, done: done)
+    return QueueSnapshot(remaining: ids, total: total, done: done)
+  }
+
+  /// Where one photo stands in a pass: whether it belongs to the pass at all, and whether it's done.
+  /// `build`, `progress` and `progressChange` all go through here, so they can't disagree.
+  public static func standing(_ record: AssetRecord?, pass: PassState, skipInOrder: Bool) -> (inPass: Bool, done: Bool) {
+    guard let record else { return (true, false) }
+    if record.deletedAt != nil { return (false, false) }
+    let reviewedThisPass = record.reviewed(since: pass.startedAt)
+    if skipInOrder, record.verdict == .inOrder || record.verdict == .archived, !reviewedThisPass { return (false, false) }
+    return (true, reviewedThisPass)
+  }
+
+  /// The `total` and `done` that `build` would report, without ordering anything.
+  public static func progress(
+    candidates: [AssetSummary], records: [String: AssetRecord], pass: PassState, skipInOrder: Bool
+  ) -> (total: Int, done: Int) {
+    var total = 0
+    var done = 0
+    for asset in candidates {
+      let standing = standing(records[asset.id], pass: pass, skipInOrder: skipInOrder)
+      if standing.inPass { total += 1 }
+      if standing.done { done += 1 }
+    }
+    return (total, done)
+  }
+
+  /// How `total` and `done` move when one candidate's record goes from `before` to `after`. Lets the review
+  /// screen keep its progress current on every key press without going through the whole scope again.
+  public static func progressChange(
+    from before: AssetRecord?, to after: AssetRecord?, pass: PassState, skipInOrder: Bool
+  ) -> (total: Int, done: Int) {
+    let was = standing(before, pass: pass, skipInOrder: skipInOrder)
+    let now = standing(after, pass: pass, skipInOrder: skipInOrder)
+    return ((now.inPass ? 1 : 0) - (was.inPass ? 1 : 0), (now.done ? 1 : 0) - (was.done ? 1 : 0))
   }
 
   /// Deterministic 64-bit mix of an identifier and a seed (FNV-1a, then a SplitMix64 finaliser).
@@ -81,5 +112,50 @@ public enum QueueBuilder {
       }
     }
     return counts
+  }
+
+  /// Brings `counts` up to date for one photo whose record went from `before` to `after`: the same result as
+  /// counting the library again, for the price of one photo.
+  public static func adjust(
+    _ counts: inout [SmartQueue: Int], for asset: AssetSummary, from before: AssetRecord?, to after: AssetRecord?
+  ) {
+    for queue in SmartQueue.allCases {
+      let was = queue.matches(asset, before)
+      let now = queue.matches(asset, after)
+      if was != now { counts[queue, default: 0] += now ? 1 : -1 }
+    }
+  }
+}
+
+/// What's marked and still waiting to be dealt with in Photos: the numbers on the toolbar. Only photos that are
+/// in the library count, so the caller passes records for those alone.
+public struct WaitingCounts: Equatable, Sendable {
+  /// Marked To Delete and not deleted yet.
+  public var toDelete = 0
+  /// Archived and not hidden yet.
+  public var toHide = 0
+  /// Marked To Records and not deleted yet (saved or not).
+  public var toRecords = 0
+
+  public init() {}
+
+  /// Counts every record whose photo `inLibrary` says is still there.
+  public init(records: [String: AssetRecord], inLibrary: (String) -> Bool) {
+    for (id, record) in records
+    where (Self.isToDelete(record) || Self.isToHide(record) || Self.isToRecords(record)) && inLibrary(id) {
+      adjust(from: nil, to: record)
+    }
+  }
+
+  public static func isToDelete(_ record: AssetRecord) -> Bool { record.has(.delete) && record.deletedAt == nil }
+  public static func isToHide(_ record: AssetRecord) -> Bool { record.verdict == .archived && record.hiddenAt == nil }
+  public static func isToRecords(_ record: AssetRecord) -> Bool { record.has(.records) && record.deletedAt == nil }
+
+  /// Moves the counts for one photo (one that's in the library) whose record went from `before` to `after`.
+  public mutating func adjust(from before: AssetRecord?, to after: AssetRecord?) {
+    func change(_ test: (AssetRecord) -> Bool) -> Int { (after.map(test) == true ? 1 : 0) - (before.map(test) == true ? 1 : 0) }
+    toDelete += change(Self.isToDelete)
+    toHide += change(Self.isToHide)
+    toRecords += change(Self.isToRecords)
   }
 }

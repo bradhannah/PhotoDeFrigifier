@@ -295,9 +295,6 @@ struct SettingsView: View {
       Picker("Order", selection: $model.order) {
         ForEach(ReviewOrder.allCases, id: \.self) { Text($0.title).tag($0) }
       }
-      Picker("Session goal", selection: $model.sessionGoal) {
-        ForEach([5, 20, 50, 100, 500, 0], id: \.self) { n in Text(n == 0 ? "No goal" : "\(n) photos").tag(n) }
-      }
       Toggle("Leave out photos already marked “Everything is in Order!” in new passes", isOn: $model.skipInOrder)
       Toggle("Mirror markers to albums in a “Quick Fix” folder in Photos", isOn: $model.mirrorToAlbums)
       LabeledContent("Records folder") {
@@ -307,6 +304,11 @@ struct SettingsView: View {
         Button("Show in Finder") {
           NSWorkspace.shared.activateFileViewerSelecting([model.store.fileURL])
         }
+      }
+      LabeledContent("Backups") {
+        Text("The store as it was before each session, in a “backups” folder beside it. The newest \(ReviewStore.defaultBackupLimit) are kept.")
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
       }
     }
     .formStyle(.grouped)

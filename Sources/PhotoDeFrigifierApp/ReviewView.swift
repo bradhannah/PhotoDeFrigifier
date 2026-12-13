@@ -8,6 +8,22 @@ struct ReviewView: View {
 
   var body: some View {
     VStack(spacing: 0) {
+      if let problem = model.store.problem {
+        NoticeBar(text: problem, systemImage: "exclamationmark.triangle.fill", tint: .red)
+        Divider()
+      }
+      let untagged = model.untaggedArchived.count
+      if untagged > 0 {
+        NoticeBar(
+          text: "\(untagged) archived photo\(untagged == 1 ? " doesn't" : "s don't") have the Archived keyword in Photos yet."
+            + (model.tagger.problem.map { " \($0)" } ?? ""),
+          systemImage: "tag.slash", tint: .orange,
+          actions: [
+            .init(title: untagged == 1 ? "Show It" : "Show the First") { model.showUntagged() },
+            .init(title: "Try Again") { model.retryTagging() },
+          ])
+        Divider()
+      }
       ProgressHeader()
       Divider()
       ZStack {
@@ -73,22 +89,13 @@ struct ProgressHeader: View {
           .font(.caption).foregroundStyle(.secondary)
       }
       .lineLimit(1)
-      .layoutPriority(1)
+      .layoutPriority(2)
+      .help("Each album and queue remembers where you left off.")
       ProgressView(value: Double(model.passDone), total: Double(max(model.passTotal, 1)))
         .frame(minWidth: 50, maxWidth: 260)
       Spacer(minLength: 8)
-      Group {
-        if model.sessionGoal > 0 {
-          Text("This session: \(model.sessionCount) of \(model.sessionGoal)")
-            .foregroundStyle(model.sessionCount >= model.sessionGoal ? .green : .primary)
-        } else {
-          Text("This session: \(model.sessionCount)")
-        }
-      }
-      .font(.headline)
-      .lineLimit(1)
-      .fixedSize()
-      .help("Each album and queue remembers where you left off.")
+      TodayButton()
+        .layoutPriority(1)
     }
     .padding(.horizontal, 16).padding(.vertical, 10)
   }

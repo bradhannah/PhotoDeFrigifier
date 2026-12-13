@@ -2,6 +2,15 @@
 
 A Mac app for quick, repeatable clean-up of an Apple Photos library. It shows one photo at a time with one-key fixes, so a session can be 5 photos or 500. Everything it learns goes into a JSON store, so later passes (and scripts, and Claude) can build on it.
 
+![The review screen: one photo with its health checks and recent albums beside it, and the keys to fix, mark and finish it along the bottom](docs/review.jpg)
+
+<p>
+  <img src="docs/summary.png" width="52%" alt="Today's Summary: the day's count and pace, what was kept, archived and marked to delete, how far the library has moved, and what is still waiting in Photos">
+  <img src="docs/progress.png" width="45%" alt="The Progress window: the share of photos reviewed, what was decided, a column of photos reviewed for each day, and the same days as a table">
+</p>
+
+*The review screen, then Today's Summary and the Progress window.*
+
 > Earlier versions of this repo were a multi-provider reconciliation catalog. That code was retired in favour of this app; it's still in the git history before the `photo-quick-fix` branch.
 
 ## What it does
@@ -23,12 +32,17 @@ A Mac app for quick, repeatable clean-up of an Apple Photos library. It shows on
   - **Good Enough** (1).
   - **Look at Later** (2).
   - **Everything is in Order!** (3). New passes leave these out by default.
-  - **Archive** (A): important to keep, but not to see every day. The app adds the keyword **Archived** in Photos and checks Photos reports it. The keyword is the lasting label: it shows in Photos' Info panel and search, and travels with exports.
-    - **Hiding is batched.** macOS asks for confirmation every time an app hides photos, so archived photos stay visible until you click **Hide Archived (N)** in the toolbar (or ⇧⌘H). That hides them all with one confirmation.
+  - **Archive** (A): important to keep, but not to see every day. The app records it and moves on at once, then adds the keyword **Archived** in Photos in the background and checks Photos reports it. The keyword is the lasting label: it shows in Photos' Info panel and search, and travels with exports.
+    - **If Photos can't be reached,** a strip at the top says how many archived photos are still untagged, with a button to show the photo and **Try Again**. The app remembers them between launches, and catches up by itself the next time a keyword goes through.
+    - **Hiding is batched.** macOS asks for confirmation every time an app hides photos, so archived photos stay visible until you click **Hide Archived (N)** in the toolbar (or ⇧⌘H). That hides them all with one confirmation. A photo is only hidden once it has the keyword.
     - **Undo (U)** removes the keyword, and unhides the photo if it was already hidden. Unhiding can fail if Photos keeps the Hidden album locked to other apps; then unhide it in Photos › Hidden.
     - The first use asks for permission to control Photos.
 - **Move around:** → or Space skips, ← goes back, U or ⌘Z undoes the last action.
 - **Passes:** each album or queue remembers where you left off, in a stable shuffled (or date) order. When you've seen everything, start another pass.
+- **Keeping count:**
+  - **Today's tally** sits in the header: kept, archived, to delete and photos a minute. Each photo counts once, under where it stands now, so an undo takes it back out.
+  - **Today's Summary** (click the tally, or ⇧⌘S): the day's count and pace, how far the library moved, and what's still waiting in Photos. **Copy Summary** puts it on the clipboard as text.
+  - **Progress** (toolbar, or ⇧⌘P) is its own window: the share of your photos reviewed, what you decided, a column per day (point at one for its numbers) and the same days as a table, with an estimate of the time left at your pace. A photo keeps counting as reviewed after you delete or hide it, so tidying up never takes the percentage down.
 - **Deleting** only happens in **Review Deletions**: untick anything to keep, then confirm. macOS asks too, and Photos keeps deleted items in Recently Deleted for 30 days.
 - **Health panel** (top right of the photo, H to hide or show): coloured rows for what the app can measure about the photo.
   - **Date:** red for no date (1900), yellow when approximate (redated by year or month, or the "Date approximate" keyword).
@@ -56,15 +70,18 @@ A Mac app for quick, repeatable clean-up of an Apple Photos library. It shows on
 - **Hidden photos are left out everywhere:** in queues, albums, counts, and the delete and records reviews. A photo you hide in Photos disappears from the app.
 - **Albums in Photos:** markers are mirrored into a **Quick Fix** folder in Photos, so they show on your iPhone too. You can turn this off.
 
-The review store is `~/Library/Application Support/PhotoDeFrigifier/review-store.json`, with `actions.jsonl` as an append-only history. The format is in [skills/photo-review-store/SKILL.md](skills/photo-review-store/SKILL.md).
+The review store is `~/Library/Application Support/PhotoDeFrigifier/review-store.json`, with `actions.jsonl` as an append-only history. Each launch that changes something first copies the store into a `backups` folder beside it (named for when that state was saved; the newest 20 are kept). The format is in [skills/photo-review-store/SKILL.md](skills/photo-review-store/SKILL.md).
 
 ## Build and run
 
 ```sh
 make run      # build, package .build/apps/PhotoDeFrigifier.app and open it
+make install  # the same, then copy the app into /Applications
 make test     # unit tests (QuickFixCore)
 make check    # plist, tests, build
 ```
+
+The app is built with optimisations by default. `make run CONFIGURATION=debug` gives a faster compile.
 
 - **Requirements:** macOS 26 and Xcode 26 (Swift 6.2+). No third-party dependencies.
 - **Photos access:** the first launch asks for it.
@@ -76,13 +93,27 @@ make check    # plist, tests, build
 open .build/apps/PhotoDeFrigifier.app --args --self-check
 ```
 
+`--args --snapshot <folder>` (also read-only) draws the app into PNG files in that folder, and quits:
+
+- **The window** at three sizes, with the album picker and the delete review as they open over it. These show whichever photo is up.
+- **The review screen, Today's Summary and the Progress page** on their own (`review.png`, `summary.png`, `progress.png`), drawn off screen at twice the size, so they're sharp on any display.
+
+Options:
+
+- `--album "<title>"` works through that album and names no other album on the review screen. `--photo <file name or number>` picks the photo it shows, and `--contact-sheet yes` also draws the album as numbered grids to choose from.
+- `--appearance light` or `dark` chooses the appearance.
+- `--as-of 2026-12-05T18:00:00Z` shows the tally and summary for an earlier day.
+
+The pictures at the top of this page were made that way. `make screenshots ALBUM="<title>" PHOTO=<file name>` redraws them into `docs/`.
+
 ## Layout
 
 | Path | What |
 |---|---|
-| `Sources/QuickFixCore` | Models, review store, queue ordering, date rules. No PhotoKit, fully unit-tested. |
+| `Sources/QuickFixCore` | Models, review store, queue ordering and counts, progress stats, the background keyword queue, date rules. No PhotoKit, fully unit-tested. |
 | `Sources/PhotoDeFrigifierApp` | SwiftUI app: `PhotoLibrary` (all PhotoKit access), `ReviewModel` (actions, undo, keys), views and sheets. |
 | `Tests/QuickFixCoreTests` | Swift Testing suite. |
+| `docs/` | The pictures at the top of this page. |
 | `skills/` | Reusable Claude skills from the Amazon → Apple Photos migration (below). |
 
 ## Claude skills
