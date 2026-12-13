@@ -117,7 +117,7 @@ private func tempDir() throws -> URL {
   #expect(DateRules.isUndated(nil))
 }
 
-@Test func storeRoundTripsAndKeepsABackup() throws {
+@Test func storeRoundTripsAndKeepsADatedBackup() throws {
   let dir = try tempDir()
   let store = try ReviewStore(directory: dir)
   store.update("A/L0/001") { r in
@@ -129,8 +129,12 @@ private func tempDir() throws -> URL {
   }
   store.setPass(PassState(number: 3, seed: 99, startedAt: Date(timeIntervalSince1970: 5)), for: "library")
   store.save()
+  store.flush()
   store.log(ActionLogEntry(asset: "A/L0/001", action: "verdict", after: "lookLater"))
   store.log(ActionLogEntry(asset: "A/L0/001", action: "flag", after: "records"))
+  // There was no file before the first save, so there's nothing to back up yet.
+  #expect(!FileManager.default.fileExists(atPath: store.backupsDirectory.path))
+  let firstSession = try Data(contentsOf: store.fileURL)
 
   let reopened = try ReviewStore(directory: dir)
   let record = try #require(reopened.record("A/L0/001"))
@@ -139,13 +143,151 @@ private func tempDir() throws -> URL {
   #expect(reopened.data.passes["library"]?.seed == 99)
   reopened.update("B/L0/001") { $0.note = "second" }
   reopened.save()
-  #expect(FileManager.default.fileExists(atPath: reopened.backupURL.path))
+  reopened.update("B/L0/001") { $0.note = "third" }
+  reopened.save()
+  reopened.flush()
+  // One backup per launch, however many saves: the file exactly as the previous session left it.
+  let backups = try FileManager.default.contentsOfDirectory(atPath: reopened.backupsDirectory.path)
+  #expect(backups.count == 1)
+  #expect(try Data(contentsOf: reopened.backupsDirectory.appendingPathComponent(backups[0])) == firstSession)
   let lines = try String(contentsOf: reopened.logURL, encoding: .utf8).split(separator: "\n")
   #expect(lines.count == 2)
 
   let json = try String(contentsOf: reopened.fileURL, encoding: .utf8)
   #expect(json.contains("\"format\" : \"photodefrigifier-review-store\""))
   #expect(json.contains("A/L0/001"))  // slashes not escaped, so the file is easy to read and grep
+  #expect(json.contains("third"))
+  #expect(!json.contains("pendingKeywords"))  // nothing owed, so the key stays out of the file
+}
+
+@Test func backupsAreNamedForTheirStateTrimmedAndAdoptTheOldSingleBackup() throws {
+  let fm = FileManager.default
+  let dir = try tempDir()
+  let first = try ReviewStore(directory: dir, backupLimit: 3)
+  first.update("A") { $0.note = "one" }
+  first.save()
+  first.flush()
+  // The single rolling backup that earlier versions kept, and a known "last saved" time for the store itself.
+  let legacy = dir.appendingPathComponent("review-store.backup.json")
+  try Data("{}".utf8).write(to: legacy)
+  let old = Date(timeIntervalSince1970: 1_700_000_000)
+  let saved = Date(timeIntervalSince1970: 1_700_100_000)
+  try fm.setAttributes([.modificationDate: old], ofItemAtPath: legacy.path)
+  try fm.setAttributes([.modificationDate: saved], ofItemAtPath: first.fileURL.path)
+
+  let second = try ReviewStore(directory: dir, backupLimit: 3)
+  second.update("B") { $0.note = "two" }
+  second.save()
+  second.flush()
+  var names = try fm.contentsOfDirectory(atPath: second.backupsDirectory.path).sorted()
+  #expect(names == [ReviewStore.backupName(for: old), ReviewStore.backupName(for: saved)])
+  #expect(!fm.fileExists(atPath: legacy.path))
+  #expect(second.problem == nil)
+
+  // Four more launches that each change something: only the newest three backups stay.
+  for hour in 1...4 {
+    try fm.setAttributes([.modificationDate: saved.addingTimeInterval(Double(hour) * 3600)], ofItemAtPath: second.fileURL.path)
+    let next = try ReviewStore(directory: dir, backupLimit: 3)
+    next.update("C\(hour)") { $0.note = "more" }
+    next.save()
+    next.flush()
+  }
+  names = try fm.contentsOfDirectory(atPath: second.backupsDirectory.path).sorted()
+  #expect(names == (2...4).map { ReviewStore.backupName(for: saved.addingTimeInterval(Double($0) * 3600)) })
+  let utc = try #require(TimeZone(identifier: "UTC"))
+  #expect(ReviewStore.backupName(for: Date(timeIntervalSince1970: 0), timeZone: utc) == "review-store-1970-01-01-000000.json")
+}
+
+@Test func openingAndReadingAStoreWritesNothing() throws {
+  let fm = FileManager.default
+  let dir = try tempDir()
+  let store = try ReviewStore(directory: dir)
+  store.update("A") { $0.reviewCount = 1 }
+  store.save()
+  store.flush()
+  let saved = Date(timeIntervalSince1970: 1_700_100_000)
+  try fm.setAttributes([.modificationDate: saved], ofItemAtPath: store.fileURL.path)
+  let before = try fm.contentsOfDirectory(atPath: dir.path).sorted()
+
+  // What a read-only run (the self-check) does: open, look things up, quit.
+  let reopened = try ReviewStore(directory: dir)
+  _ = reopened.pass(for: "queue:undated")
+  _ = reopened.record("A")
+  _ = reopened.pendingKeywords
+  reopened.flush()
+  #expect(try fm.contentsOfDirectory(atPath: dir.path).sorted() == before)
+  #expect(try fm.attributesOfItem(atPath: reopened.fileURL.path)[.modificationDate] as? Date == saved)
+}
+
+@Test func savesPileUpSafelyAndFlushWaitsForTheLastOne() throws {
+  let dir = try tempDir()
+  let store = try ReviewStore(directory: dir)
+  for i in 0..<300 {
+    store.update("P\(i)") { $0.reviewCount = i }
+    store.save()
+  }
+  store.flush()
+  let reopened = try ReviewStore(directory: dir)
+  #expect(reopened.data.assets == store.data.assets)
+  #expect(reopened.data.assets.count == 300)
+}
+
+@Test func aFailedSaveIsReportedAndClearsOnceSavingWorksAgain() throws {
+  let fm = FileManager.default
+  let dir = try tempDir()
+  let store = try ReviewStore(directory: dir)
+  store.update("A") { $0.note = "kept" }
+  try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+  store.save()
+  store.flush()
+  #expect(store.problem?.contains("Couldn't save the review store") == true)
+  #expect(!fm.fileExists(atPath: store.fileURL.path))
+
+  try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+  store.save()
+  store.flush()
+  #expect(store.problem == nil)
+  #expect(try ReviewStore(directory: dir).record("A")?.note == "kept")
+}
+
+@Test func pendingKeywordsRoundTripAndOlderFilesStillOpen() throws {
+  let dir = try tempDir()
+  let store = try ReviewStore(directory: dir)
+  store.setPendingKeyword("Archived", for: "A/L0/001")
+  store.save()
+  store.flush()
+  #expect(try String(contentsOf: store.fileURL, encoding: .utf8).contains("\"pendingKeywords\""))
+
+  let reopened = try ReviewStore(directory: dir)
+  #expect(reopened.pendingKeyword(for: "A/L0/001") == "Archived")
+  #expect(reopened.pendingKeywords == ["A/L0/001": "Archived"])
+  reopened.setPendingKeyword(nil, for: "A/L0/001")
+  reopened.save()
+  reopened.flush()
+  #expect(!(try String(contentsOf: reopened.fileURL, encoding: .utf8)).contains("pendingKeywords"))
+
+  // A file from before the field existed.
+  let old = try tempDir()
+  let json = #"{"format":"photodefrigifier-review-store","version":1,"updatedAt":"2026-11-08T14:30:00Z","assets":{},"passes":{}}"#
+  try Data(json.utf8).write(to: old.appendingPathComponent("review-store.json"))
+  let opened = try ReviewStore(directory: old)
+  #expect(opened.problem == nil && opened.pendingKeywords.isEmpty)
+}
+
+@Test func theLogReadsBackAndSkipsLinesItCannotRead() throws {
+  let dir = try tempDir()
+  let store = try ReviewStore(directory: dir)
+  let at = Date(timeIntervalSince1970: 1_700_000_000)
+  store.log(ActionLogEntry(at: at, asset: "A", filename: "IMG_1.JPG", action: "verdict", after: "inOrder", scope: "library"))
+  let handle = try FileHandle(forWritingTo: store.logURL)
+  try handle.seekToEnd()
+  try handle.write(contentsOf: Data("not json\n\n".utf8))
+  try handle.close()
+  store.log(ActionLogEntry(at: at.addingTimeInterval(2), asset: "B", action: "skip"))
+  let entries = ReviewStore.readLog(at: store.logURL)
+  #expect(entries.map(\.asset) == ["A", "B"])
+  #expect(entries.first?.at == at && entries.first?.filename == "IMG_1.JPG")
+  #expect(ReviewStore.readLog(at: dir.appendingPathComponent("missing.jsonl")).isEmpty)
 }
 
 @Test func unreadableStoreIsSetAsideNotOverwritten() throws {
@@ -268,4 +410,346 @@ private func tempDir() throws -> URL {
   // Event albums from the import now count as the user's own albums in the health panel.
   let good = HealthRules.album(["From Amazon › All from Amazon", "From Amazon › Events › crows"])
   #expect(good.status == .good && good.detail == "crows")
+}
+
+// MARK: Counting one photo at a time
+
+/// A record in one of the states the app can leave it in.
+private func someRecord(_ state: Int, reviewedAt: Date) -> AssetRecord? {
+  var r = AssetRecord()
+  switch state % 8 {
+  case 0: return nil
+  case 1: r.verdict = .inOrder
+  case 2: r.verdict = .archived
+  case 3: r.verdict = .lookLater
+  case 4: r.set(.delete, true)
+  case 5:
+    r.set(.delete, true)
+    r.deletedAt = reviewedAt
+  case 6:
+    r.verdict = .goodEnough
+    r.set(.records, true)
+    r.set(.blurry, true)
+  default:
+    r.set(.blurry, true)  // a mark that isn't a review
+    return r
+  }
+  r.reviewCount = 1
+  r.lastReviewedAt = reviewedAt
+  return r
+}
+
+@Test func countingOnePhotoAtATimeMatchesCountingEverything() {
+  var assets: [AssetSummary] = (0..<60).map { asset("p\($0)", year: $0 % 7 == 0 ? 1900 : 2000 + $0 % 20) }
+  assets[3].isScreenshot = true
+  assets[4].hasLocation = true
+  assets[5].pixelWidth = 640
+  assets[5].pixelHeight = 480
+  let byID = Dictionary(uniqueKeysWithValues: assets.map { ($0.id, $0) })
+  let started = Date(timeIntervalSince1970: 1_000_000)
+  let pass = PassState(number: 2, seed: 9, startedAt: started)
+  let candidates = Array(assets.prefix(40))  // a scope smaller than the library
+  let candidateIDs = Set(candidates.map(\.id))
+
+  for skipInOrder in [true, false] {
+    var records: [String: AssetRecord] = [:]
+    var counts = QueueBuilder.queueCounts(assets, records: records)
+    var waiting = WaitingCounts()
+    var progress = QueueBuilder.progress(candidates: candidates, records: records, pass: pass, skipInOrder: skipInOrder)
+    var step: UInt64 = 0
+    for round in 0..<600 {
+      step = QueueBuilder.shuffleKey("step-\(round)", step)
+      let id = "p\(step % 60)"
+      // Some reviews fall before the pass started, some after.
+      let when = started.addingTimeInterval(Double(Int(step >> 8) % 2000) - 1000)
+      let before = records[id]
+      let after = someRecord(Int(step >> 4), reviewedAt: when)
+      records[id] = after
+
+      QueueBuilder.adjust(&counts, for: byID[id]!, from: before, to: after)
+      waiting.adjust(from: before, to: after)
+      if candidateIDs.contains(id) {
+        let change = QueueBuilder.progressChange(from: before, to: after, pass: pass, skipInOrder: skipInOrder)
+        progress.total += change.total
+        progress.done += change.done
+      }
+    }
+    let recount = QueueBuilder.queueCounts(assets, records: records)
+    for queue in SmartQueue.allCases { #expect(counts[queue, default: 0] == recount[queue, default: 0]) }
+    #expect(waiting == WaitingCounts(records: records) { byID[$0] != nil })
+    #expect(waiting.toDelete == recount[.toDelete, default: 0])  // the toolbar and the sidebar agree
+    #expect(waiting.toDelete > 0 && waiting.toHide > 0 && waiting.toRecords > 0)
+    // A record whose photo has left the library counts for nothing.
+    var gone = records
+    gone["not-in-library"] = someRecord(4, reviewedAt: started)
+    #expect(WaitingCounts(records: gone) { byID[$0] != nil } == waiting)
+    let fresh = QueueBuilder.progress(candidates: candidates, records: records, pass: pass, skipInOrder: skipInOrder)
+    #expect(progress == fresh)
+    let built = QueueBuilder.build(candidates: candidates, records: records, pass: pass, order: .shuffle, skipInOrder: skipInOrder)
+    #expect(built.total == fresh.total && built.done == fresh.done)
+    #expect(built.remaining.count == fresh.total - fresh.done)
+  }
+}
+
+// MARK: Tracking
+
+private func utcCalendar() -> Calendar {
+  var cal = Calendar(identifier: .gregorian)
+  cal.timeZone = TimeZone(identifier: "UTC")!
+  return cal
+}
+
+private func reviewed(_ at: Date, _ change: (inout AssetRecord) -> Void) -> AssetRecord {
+  var r = AssetRecord()
+  r.reviewCount = 1
+  r.lastReviewedAt = at
+  change(&r)
+  return r
+}
+
+@Test func everyReviewedPhotoHasExactlyOneOutcome() {
+  let at = Date(timeIntervalSince1970: 0)
+  #expect(Outcome(AssetRecord()) == nil)  // never reviewed
+  #expect(Outcome(reviewed(at) { $0.verdict = .inOrder }) == .kept)
+  #expect(Outcome(reviewed(at) { $0.verdict = .goodEnough }) == .kept)
+  #expect(Outcome(reviewed(at) { $0.verdict = .archived }) == .archived)
+  #expect(Outcome(reviewed(at) { $0.verdict = .lookLater }) == .lookLater)
+  // A To Delete mark wins over everything; To Records wins over the verdict; Blurry decides nothing.
+  #expect(Outcome(reviewed(at) { $0.verdict = .archived; $0.set(.records, true); $0.set(.delete, true) }) == .toDelete)
+  #expect(Outcome(reviewed(at) { $0.verdict = .inOrder; $0.set(.records, true) }) == .toRecords)
+  #expect(Outcome(reviewed(at) { $0.verdict = .inOrder; $0.set(.blurry, true) }) == .kept)
+  #expect(Outcome(reviewed(at) { _ in }) == .undecided)
+  var blurryOnly = AssetRecord()
+  blurryOnly.set(.blurry, true)
+  #expect(Outcome(blurryOnly) == nil)
+
+  var tally = OutcomeTally()
+  tally.count(reviewed(at) { $0.verdict = .inOrder })
+  tally.count(reviewed(at) { $0.verdict = .lookLater })
+  tally.count(reviewed(at) { $0.set(.records, true) })
+  tally.count(reviewed(at) { $0.set(.delete, true) })
+  tally.count(nil)
+  #expect(tally.total == 4 && tally.kept == 1 && tally.toDelete == 1 && tally.other == 2 && tally.archived == 0)
+  tally.count(reviewed(at) { $0.set(.delete, true) }, by: -1)
+  var same = OutcomeTally()
+  same.add(1, to: .kept)
+  same.add(1, to: .lookLater)
+  same.add(1, to: .toRecords)
+  #expect(tally == same)  // a count back at zero leaves no trace
+}
+
+@Test func activeTimeLeavesOutBreaksAndDaysAddUp() throws {
+  let cal = utcCalendar()
+  let day1 = try #require(cal.date(from: DateComponents(year: 2026, month: 11, day: 8, hour: 9)))
+  let day2 = try #require(cal.date(from: DateComponents(year: 2026, month: 12, day: 5, hour: 9, minute: 48)))
+  func entry(_ at: Date, _ asset: String, _ action: String, _ after: String? = nil) -> ActionLogEntry {
+    ActionLogEntry(at: at, asset: asset, action: action, after: after)
+  }
+  let log = [
+    entry(day1, "a", "verdict", "inOrder"),
+    entry(day1.addingTimeInterval(30), "b", "flag", "delete"),
+    entry(day1.addingTimeInterval(90), "b", "flag", "blurry"),
+    entry(day1.addingTimeInterval(90 + 121), "c", "archive", "keyword Archived"),  // a break: not counted
+    entry(day1.addingTimeInterval(90 + 121 + 120), "c", "rotate", "90° clockwise"),  // exactly two minutes: counted
+    entry(day2, "a", "verdict", "lookLater"),  // looked at again on another day
+    entry(day2.addingTimeInterval(45), "d", "favorite", "true"),
+    entry(day2.addingTimeInterval(60), "d", "favorite", "false"),
+    entry(day2.addingTimeInterval(70), "d", "album-add", "Family › Spring"),
+    entry(day2.addingTimeInterval(80), "d", "verdict", "inOrder"),
+    entry(day2.addingTimeInterval(100), "e", "skip"),
+  ]
+  var activity = Activity(log.prefix(6), calendar: cal)
+  for e in log.dropFirst(6) { activity.add(e) }  // built up live gives the same answer as read from the file
+  #expect(activity == Activity(log, calendar: cal))
+
+  let first = try #require(activity.days[cal.startOfDay(for: day1)])
+  #expect(first.activeSeconds == 30 + 60 + 120)
+  #expect(first.first == day1 && first.last == day1.addingTimeInterval(331))
+  #expect(first.extras == [.markedBlurry: 1, .rotated: 1])
+  let second = try #require(activity.days[cal.startOfDay(for: day2)])
+  #expect(second.activeSeconds == 100)
+  #expect(second.extras == [.favourited: 1, .addedToAlbum: 1])
+  #expect(activity.firstDecision["a"] == day1 && activity.firstDecision["d"] == day2.addingTimeInterval(80))
+  #expect(activity.firstDecision["e"] == nil)
+  #expect(activity.totalActiveSeconds == 310)
+
+  // The store after those two days: a looked at again on day 2, b to delete, c archived, d kept.
+  let records = [
+    "a": reviewed(day2) { $0.verdict = .lookLater; $0.reviewCount = 2 },
+    "b": reviewed(day1.addingTimeInterval(30)) { $0.set(.delete, true); $0.set(.blurry, true) },
+    "c": reviewed(day1.addingTimeInterval(211)) { $0.verdict = .archived },
+    "d": reviewed(day2.addingTimeInterval(80)) { $0.verdict = .inOrder },
+    "note-only": { var r = AssetRecord(); r.note = "never reviewed"; return r }(),
+  ]
+  let report = ReviewStats.report(records: records, activity: activity, libraryCount: 10, notReviewed: 7, calendar: cal)
+  #expect(report.days.map(\.tally.total) == [2, 2])
+  #expect(report.days[0].tally.toDelete == 1 && report.days[0].tally.archived == 1)
+  #expect(report.days[1].tally.kept == 1 && report.days[1].tally.other == 1)
+  #expect(report.tally.total == 4 && report.days.reduce(0) { $0 + $1.tally.total } == report.tally.total)
+  #expect(report.reviewedInLibrary == 3 && report.goneFromLibrary == 1)
+  #expect(abs(report.fractionReviewed - 0.3) < 1e-9)
+  #expect(report.activeSeconds == 310)
+  #expect(report.days[0].perMinute == 2 / (210.0 / 60))
+  #expect(report.perMinute == 4 / (310.0 / 60))
+  #expect(report.secondsLeft == 7 / (4 / (310.0 / 60)) * 60)
+  #expect(ReviewStats.perMinute(50, 59) == nil)  // under a minute is too little to go on
+
+  // Day 2 reviewed two photos, but only d for the first time.
+  let today = try #require(cal.dateInterval(of: .day, for: day2))
+  #expect(ReviewStats.firstReviews(in: today, records: records, activity: activity) == 1)
+  #expect(ReviewStats.firstReviews(in: today, records: records, activity: activity) { $0 != "d" } == 0)
+  // With no log to go on, the review count decides.
+  #expect(ReviewStats.firstReviews(in: today, records: records, activity: Activity(calendar: cal)) == 1)
+
+  // The live tally for a day follows each change, including an undo.
+  var live = DayTally(day: today, records: records)
+  #expect(live.tally.total == 2 && live.tally.kept == 1)
+  let before = records["d"]
+  let after = reviewed(day2.addingTimeInterval(200)) { $0.verdict = .archived; $0.reviewCount = 2 }
+  live.adjust(from: before, to: after)
+  #expect(live.tally.kept == 0 && live.tally.archived == 1 && live.tally.total == 2)
+  live.adjust(from: nil, to: reviewed(day1) { $0.verdict = .inOrder })  // another day: not today's
+  #expect(live.tally.total == 2)
+  live.adjust(from: after, to: nil)  // undone
+  #expect(live.tally.total == 1 && live.tally.archived == 0)
+  var recount = records
+  recount["d"] = nil
+  #expect(live == DayTally(day: today, records: recount))
+}
+
+// MARK: Keywords in the background
+
+@MainActor private final class FakePhotos {
+  var calls: [String] = []
+  var failing: Set<String> = []
+  var silent: Set<String> = []  // Photos answers, but the keyword isn't in the list
+  var existing = ["Family"]
+  var archived: Set<String> = []
+
+  func write(_ id: String, _ keyword: String) async throws -> [String] {
+    calls.append(id)
+    await Task.yield()
+    if failing.contains(id) { throw CocoaError(.fileNoSuchFile) }
+    return silent.contains(id) ? existing : existing + [keyword]
+  }
+}
+
+@MainActor @Test func keywordsAreWrittenInOrderAndForgottenOncePhotosConfirms() async throws {
+  let store = try ReviewStore(directory: tempDir())
+  let photos = FakePhotos()
+  let queue = KeywordQueue(store: store) { try await photos.write($0, $1) }
+  var confirmed: [String] = []
+  queue.onWritten = { id, keywords in if keywords.contains("Archived") { confirmed.append(id) } }
+
+  for id in ["a", "b", "c"] { queue.add("Archived", to: id) }
+  // Nothing has reached Photos yet, and the store already remembers all three.
+  #expect(photos.calls.isEmpty && queue.working == 3)
+  #expect(store.pendingKeywords == ["a": "Archived", "b": "Archived", "c": "Archived"])
+  #expect(queue.owed == ["a", "b", "c"])
+
+  await queue.drain()
+  #expect(photos.calls == ["a", "b", "c"] && confirmed == ["a", "b", "c"])
+  #expect(store.pendingKeywords.isEmpty && queue.owed.isEmpty)
+  #expect(queue.working == 0 && queue.problem == nil)
+  store.flush()
+  #expect(try ReviewStore(directory: store.directory).pendingKeywords.isEmpty)
+  await queue.drain()  // nothing to wait for
+}
+
+@MainActor @Test func aFailedKeywordStopsTheQueueAndTheNextOneThatWorksCatchesUp() async throws {
+  let store = try ReviewStore(directory: tempDir())
+  let photos = FakePhotos()
+  photos.failing = ["b"]
+  let queue = KeywordQueue(store: store) { try await photos.write($0, $1) }
+  var failed: [String] = []
+  queue.onFailure = { id, _ in failed.append(id) }
+
+  for id in ["a", "b", "c", "d"] { queue.add("Archived", to: id) }
+  await queue.drain()
+  // a went through; b failed; c and d were left alone rather than tried against a Photos that isn't answering.
+  #expect(photos.calls == ["a", "b"] && failed == ["b"] && queue.failures == 1)
+  #expect(queue.owed == ["b", "c", "d"] && queue.problem != nil && queue.working == 0)
+
+  // Photos is back. The next photo archived goes through, and that picks up the ones passed over (those never
+  // tried first, then the one that failed).
+  photos.failing = []
+  queue.add("Archived", to: "e")
+  await queue.drain()
+  #expect(photos.calls == ["a", "b", "e", "c", "d", "b"])
+  #expect(store.pendingKeywords.isEmpty && queue.owed.isEmpty && queue.problem == nil && queue.working == 0)
+
+  queue.retry()  // nothing owed: nothing to do
+  await queue.drain()
+  #expect(photos.calls.count == 6)
+}
+
+@MainActor @Test func onePhotoThatCannotBeTaggedDoesNotHoldUpTheRest() async throws {
+  let store = try ReviewStore(directory: tempDir())
+  let photos = FakePhotos()
+  photos.failing = ["b"]  // and it stays that way
+  let queue = KeywordQueue(store: store) { try await photos.write($0, $1) }
+  var failed: [String] = []
+  queue.onFailure = { id, _ in failed.append(id) }
+
+  for id in ["a", "b", "c", "d"] { queue.add("Archived", to: id) }
+  await queue.drain()
+  #expect(photos.calls == ["a", "b"] && queue.owed == ["b", "c", "d"])
+
+  // The next one that works catches up c and d before trying b once more.
+  queue.add("Archived", to: "e")
+  await queue.drain()
+  #expect(photos.calls == ["a", "b", "e", "c", "d", "b"] && failed == ["b", "b"])
+  #expect(queue.owed == ["b"] && queue.problem != nil)
+
+  // After two failures b is left alone: archiving more photos doesn't ask Photos about it again.
+  queue.add("Archived", to: "f")
+  queue.add("Archived", to: "g")
+  await queue.drain()
+  #expect(photos.calls == ["a", "b", "e", "c", "d", "b", "f", "g"] && failed == ["b", "b"])
+  #expect(queue.owed == ["b"] && queue.problem == nil)
+
+  // Asking for it by hand tries it again, after anything else that's owed.
+  photos.failing = []
+  queue.retry()
+  await queue.drain()
+  #expect(photos.calls.last == "b" && photos.calls.count == 9)
+  #expect(store.pendingKeywords.isEmpty && queue.problem == nil && queue.working == 0)
+}
+
+@MainActor @Test func keywordsNoLongerWantedOrNotConfirmedAreHandled() async throws {
+  let store = try ReviewStore(directory: tempDir())
+  let photos = FakePhotos()
+  photos.archived = ["a", "b", "c"]
+  let queue = KeywordQueue(store: store, stillWanted: { photos.archived.contains($0) }) { try await photos.write($0, $1) }
+
+  queue.add("Archived", to: "a")
+  queue.add("Archived", to: "b")
+  queue.add("Archived", to: "c")
+  photos.archived.remove("a")  // verdict changed before its turn came: Photos is never asked
+  store.setPendingKeyword(nil, for: "b")  // undone before its turn came
+  photos.silent = ["c"]  // Photos answers without the keyword: that counts as a failure
+  await queue.drain()
+  #expect(photos.calls == ["c"])
+  #expect(queue.owed == ["c"])
+  #expect(queue.problem?.contains("Archived") == true)
+  #expect(store.pendingKeyword(for: "a") == "Archived")  // dormant: kept in case it's archived again
+
+  // Leftovers from an earlier launch: a new queue on the same store does nothing until asked.
+  photos.silent = []
+  let next = KeywordQueue(store: store, stillWanted: { photos.archived.contains($0) }) { try await photos.write($0, $1) }
+  #expect(next.owed == ["c"] && next.working == 0)
+  await next.drain()
+  #expect(photos.calls == ["c"])
+  next.retry()
+  await next.drain()
+  #expect(photos.calls == ["c", "c"] && next.owed.isEmpty)
+
+  // Or the first photo archived in the new launch brings the leftovers along with it.
+  store.setPendingKeyword("Archived", for: "b")
+  let later = KeywordQueue(store: store, stillWanted: { photos.archived.contains($0) }) { try await photos.write($0, $1) }
+  photos.archived.insert("z")
+  later.add("Archived", to: "z")
+  await later.drain()
+  #expect(photos.calls == ["c", "c", "z", "b"] && later.owed.isEmpty)
+  #expect(store.pendingKeywords == ["a": "Archived"])  // a is still not archived, so still dormant
 }

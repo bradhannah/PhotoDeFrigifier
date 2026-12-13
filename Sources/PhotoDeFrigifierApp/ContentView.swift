@@ -4,6 +4,7 @@ import SwiftUI
 struct ContentView: View {
   @Environment(ReviewModel.self) private var model
   @Environment(PhotoLibrary.self) private var library
+  @Environment(\.openWindow) private var openWindow
   @State private var showInspector = true
 
   var body: some View {
@@ -34,11 +35,6 @@ struct ContentView: View {
           Picker("Order", selection: $model.order) {
             ForEach(ReviewOrder.allCases, id: \.self) { Text($0.title).tag($0) }
           }
-          Picker("Session goal", selection: $model.sessionGoal) {
-            ForEach([5, 20, 50, 100, 500, 0], id: \.self) { n in
-              Text(n == 0 ? "No goal" : "\(n) photos").tag(n)
-            }
-          }
           Toggle("Skip photos already “in order”", isOn: $model.skipInOrder)
           Toggle("Mirror markers to Photos albums", isOn: $model.mirrorToAlbums)
           Toggle("Show health panel (H)", isOn: $model.showHealth)
@@ -46,22 +42,28 @@ struct ContentView: View {
           Label("Options", systemImage: "slider.horizontal.3")
         }
         Button {
+          openWindow(id: "progress")
+        } label: {
+          Label("Progress", systemImage: "chart.bar.xaxis")
+        }
+        .help("How much of the library is reviewed, what you decided, and day by day")
+        Button {
           Task { await model.hideArchived() }
         } label: {
-          Label("Hide Archived (\(model.archivedToHide.count))", systemImage: "eye.slash")
+          Label("Hide Archived (\(model.waiting.toHide))", systemImage: "eye.slash")
         }
-        .disabled(model.archivedToHide.isEmpty || model.busy)
+        .disabled(model.waiting.toHide == 0 || model.busy)
         .help("Hide every archived photo in one go. macOS asks once for the whole batch.")
         Button {
           model.showRecords = true
         } label: {
-          Label("Records (\(model.flaggedForRecords.count))", systemImage: "folder.badge.person.crop")
+          Label("Records (\(model.waiting.toRecords))", systemImage: "folder.badge.person.crop")
         }
         .help("Save photos marked “To Records” to your records folder")
         Button {
           model.showDeleteReview = true
         } label: {
-          Label("Deletions (\(model.flaggedForDeletion.count))", systemImage: "trash")
+          Label("Deletions (\(model.waiting.toDelete))", systemImage: "trash")
         }
         .help("Review photos marked “To Delete” and move them to Recently Deleted")
         Button {
@@ -75,8 +77,11 @@ struct ContentView: View {
     .sheet(isPresented: $model.showDeleteReview) { DeleteReviewSheet() }
     .sheet(isPresented: $model.showRecords) { RecordsSheet() }
     .sheet(isPresented: $model.showAlbumPicker) { AlbumPickerSheet() }
+    .sheet(isPresented: $model.showSummary) { SummarySheet() }
     .background(WindowAccessor { model.reviewWindow = $0 })
+    .onChange(of: library.assetRevision) { model.libraryChanged() }
     .task {
+      model.openProgressWindow = { openWindow(id: "progress") }
       model.installKeyMonitor()
       await model.start()
     }

@@ -21,9 +21,13 @@ struct PhotoDeFrigifierApp: App {
           .keyboardShortcut("d", modifiers: [.command, .shift])
         Button("Save Records…") { model.showRecords = true }
           .keyboardShortcut("r", modifiers: [.command, .shift])
-        Button("Hide Archived Photos (\(model.archivedToHide.count))") { Task { await model.hideArchived() } }
+        Button("Hide Archived Photos (\(model.waiting.toHide))") { Task { await model.hideArchived() } }
           .keyboardShortcut("h", modifiers: [.command, .shift])
-          .disabled(model.archivedToHide.isEmpty)
+          .disabled(model.waiting.toHide == 0)
+        Divider()
+        Button("Today’s Summary…") { model.showSummary = true }
+          .keyboardShortcut("s", modifiers: [.command, .shift])
+        Button("Show Progress") { model.openProgressWindow?() }
         Divider()
         Button("Undo Last Action") { model.undo() }
           .disabled(!model.canUndo)
@@ -34,6 +38,14 @@ struct PhotoDeFrigifierApp: App {
         }
       }
     }
+
+    Window("Progress", id: "progress") {
+      ProgressWindow()
+        .environment(model)
+        .environment(model.library)
+    }
+    .defaultSize(width: 860, height: 900)
+    .keyboardShortcut("p", modifiers: [.command, .shift])
 
     Settings {
       SettingsView()

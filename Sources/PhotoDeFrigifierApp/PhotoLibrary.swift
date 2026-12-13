@@ -84,6 +84,9 @@ final class PhotoLibrary: NSObject {
   private(set) var imageRevision: [String: Int] = [:]
   /// Bumped after every library change; views that cache album membership watch it.
   private(set) var changeCount = 0
+  /// Bumped when the photos themselves changed (added, removed, or a photo's own details), not for album
+  /// changes. The review model counts its queues again when this moves.
+  private(set) var assetRevision = 0
 
   @ObservationIgnored private var fetchResult: PHFetchResult<PHAsset>?
   @ObservationIgnored private var assetCache: [String: PHAsset] = [:]
@@ -131,6 +134,7 @@ final class PhotoLibrary: NSObject {
     }.value
     summaries = list
     summaryByID = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+    assetRevision += 1
     assetCache.removeAll()
     reloadAlbums()
     isLoading = false
@@ -708,6 +712,7 @@ final class PhotoLibrary: NSObject {
           summaryByID[s.id] = s
           summaries.append(s)
         }
+        if !removed.isEmpty || !details.changedObjects.isEmpty || !details.insertedObjects.isEmpty { assetRevision += 1 }
       } else {
         Task { await reload() }
         return
