@@ -16,6 +16,7 @@ A SwiftUI macOS app (macOS 26, Swift 6.2 tools, SwiftPM only) for one-photo-at-a
 - `make release-macos`: zips the signed app into `dist/` with its checksum, as a GitHub release carries it. `make cask-pin` copies a published release's version and checksum into `Casks/photodefrigifier.rb`. The steps of a release are in `HOMEBREW.md`.
 - **GitHub builds with its own Xcode, which can be older than this Mac's** (Xcode 26.6 with Swift 6.3 in December 2026, against Xcode 27 with Swift 6.4 here). Code that compiles here can fail there, usually on an expression its type-checker gives up on. `make check` passing here doesn't settle it: the pull request's `build-and-release-macos` check does.
 - **Each new build stops at macOS's Photos prompt.** The app is ad-hoc signed, so a rebuilt app is a stranger to macOS, and its first launch waits until the user clicks Allow. A `--self-check` or `--snapshot` run that writes nothing and doesn't quit is waiting on that: tell the user, don't start another. The app must not be running twice.
+- **macOS keeps Photos access for one build at a time.** Allowing a local build takes access away from the Homebrew copy in `/Applications` (installed if `brew list --cask photodefrigifier` shows it), which then asks again on its next launch, and the other way round. When the checked-out code is what the installed version was built from, run `--self-check` and `--snapshot` from `/Applications/PhotoDeFrigifier.app` instead: that asks for nothing.
 
 ## Rules
 
