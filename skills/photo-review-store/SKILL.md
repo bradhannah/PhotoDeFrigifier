@@ -87,7 +87,7 @@ The app's header tally, Today's Summary and Progress window all use these rules.
   3. Otherwise the verdict: `inOrder` or `goodEnough` is **Kept**, `archived` is **Archived**, `lookLater` is **Look at Later**. No verdict (marked and then unmarked) is undecided.
 
   The app shows To Records, Look at Later and undecided together as **Other**. Because it reads the store, an undone decision simply isn't there, and a photo decided twice counts once.
-- **Library reviewed** is the reviewed photos still in the visible library, over the library's size. Reviewed photos that have since been deleted or hidden are in the day counts but not in this percentage.
+- **Reviewed so far** (the percentage) is every reviewed photo, wherever it is now, over those plus the photos in the visible library that haven't been reviewed. A photo keeps counting after it's deleted or hidden, so tidying up never lowers the percentage; only new photos arriving do.
 - **Active time** comes from `actions.jsonl`: the gap between one line and the next counts when it's 120 seconds or less. Pace is photos over active time.
 
 ## Albums the app keeps in Photos

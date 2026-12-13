@@ -7,6 +7,12 @@ struct PhotoDeFrigifierApp: App {
   @NSApplicationDelegateAdaptor private var appDelegate: AppDelegate
   @State private var model = ReviewModel()
 
+  init() {
+    // AppKit takes a launch argument it can't pair with a flag for a file to open, and an app opened "with a
+    // file" never shows its main window. A `--snapshot` or `--self-check` run would then sit there doing nothing.
+    UserDefaults.standard.register(defaults: ["NSTreatUnknownArgumentsAsOpen": "NO"])
+  }
+
   var body: some Scene {
     Window("PhotoDeFrigifier", id: "review") {
       ContentView()

@@ -224,9 +224,18 @@ public struct ProgressReport: Equatable, Sendable {
   }
 
   public var reviewedInLibrary: Int { max(libraryCount - notReviewed, 0) }
-  public var fractionReviewed: Double { libraryCount > 0 ? Double(reviewedInLibrary) / Double(libraryCount) : 0 }
   /// Reviewed photos that have since left the visible library (deleted, hidden or removed in Photos).
   public var goneFromLibrary: Int { max(tally.total - reviewedInLibrary, 0) }
+  /// Every photo that has needed a decision: the ones reviewed so far, wherever they are now, and the ones in
+  /// the library still waiting for a first look.
+  public var allPhotos: Int { tally.total + notReviewed }
+  /// The share reviewed. A reviewed photo keeps counting after it's deleted or hidden, so tidying up never
+  /// takes this down: it only slips back when new photos arrive.
+  public var fractionReviewed: Double { fractionReviewed(before: 0) }
+  /// The same share as it stood before `firstReviews` of the photos were reviewed for the first time.
+  public func fractionReviewed(before firstReviews: Int) -> Double {
+    allPhotos > 0 ? Double(max(tally.total - firstReviews, 0)) / Double(allPhotos) : 0
+  }
   public var perMinute: Double? { ReviewStats.perMinute(tally.total, activeSeconds) }
   /// How long the photos not yet reviewed would take at the pace so far.
   public var secondsLeft: TimeInterval? { perMinute.map { Double(notReviewed) / $0 * 60 } }

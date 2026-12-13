@@ -587,7 +587,22 @@ private func reviewed(_ at: Date, _ change: (inout AssetRecord) -> Void) -> Asse
   #expect(report.days[1].tally.kept == 1 && report.days[1].tally.other == 1)
   #expect(report.tally.total == 4 && report.days.reduce(0) { $0 + $1.tally.total } == report.tally.total)
   #expect(report.reviewedInLibrary == 3 && report.goneFromLibrary == 1)
-  #expect(abs(report.fractionReviewed - 0.3) < 1e-9)
+  // Four reviewed (one of them no longer in the library) and seven still waiting.
+  #expect(report.allPhotos == 11 && abs(report.fractionReviewed - 4.0 / 11) < 1e-9)
+  #expect(abs(report.fractionReviewed(before: 1) - 3.0 / 11) < 1e-9)
+  // Deleting or hiding reviewed photos takes them out of the library, and the share stays where it was.
+  let tidied = ReviewStats.report(records: records, activity: activity, libraryCount: 8, notReviewed: 7, calendar: cal)
+  #expect(tidied.goneFromLibrary == 3 && tidied.fractionReviewed == report.fractionReviewed)
+  // New photos arriving in the library are the only thing that takes it down.
+  let arrived = ReviewStats.report(records: records, activity: activity, libraryCount: 12, notReviewed: 9, calendar: cal)
+  #expect(abs(arrived.fractionReviewed - 4.0 / 13) < 1e-9)
+  // Reviewing one of the waiting photos moves it up.
+  var oneMore = records
+  oneMore["e"] = reviewed(day2.addingTimeInterval(90)) { $0.verdict = .goodEnough }
+  let oneMoreReport = ReviewStats.report(
+    records: oneMore, activity: activity, libraryCount: 10, notReviewed: 6, calendar: cal)
+  #expect(abs(oneMoreReport.fractionReviewed - 5.0 / 11) < 1e-9)
+  #expect(ProgressReport(days: [], tally: OutcomeTally(), activeSeconds: 0, libraryCount: 0, notReviewed: 0).fractionReviewed == 0)
   #expect(report.activeSeconds == 310)
   #expect(report.days[0].perMinute == 2 / (210.0 / 60))
   #expect(report.perMinute == 4 / (310.0 / 60))

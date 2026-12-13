@@ -93,6 +93,9 @@ final class ReviewModel {
   @ObservationIgnored private var recountTask: Task<Void, Never>?
   /// A day whose details the Progress chart shows without the pointer over it. Only the snapshot aid sets it.
   private(set) var chartHighlight: Date?
+  /// With `--snapshot --album`: the one album the review screen may name, so a picture made to be shown to
+  /// other people carries no other album names. Nil in normal use.
+  private(set) var onlyAlbumShown: AlbumRef?
   /// Development aid (with --snapshot only): the moment to treat as "now" when working out today.
   @ObservationIgnored private var asOf: Date?
   @ObservationIgnored private var keyMonitor: Any?
@@ -222,11 +225,10 @@ final class ReviewModel {
       notReviewed: queueCounts[.notReviewed] ?? 0)
   }
 
-  /// Photos in the library reviewed for the first time today (not ones looked at again).
+  /// Photos reviewed for the first time today (not ones looked at again), whether or not they're still in the
+  /// library: one deleted or hidden since still counts as reviewed.
   var firstReviewsToday: Int {
-    ReviewStats.firstReviews(in: today.day, records: store.data.assets, activity: activity) {
-      self.library.summaryByID[$0] != nil
-    }
+    ReviewStats.firstReviews(in: today.day, records: store.data.assets, activity: activity)
   }
 
   func retryTagging() {
@@ -275,16 +277,56 @@ final class ReviewModel {
     }
   }
 
-  /// Development aid: `open PhotoDeFrigifier.app --args --snapshot <folder>` renders the window at a few sizes
-  /// into PNGs (the app drawing its own views, so no screen-recording permission is needed), restores the
-  /// window sizes and quits. Also the album picker, today's summary and the Progress window. Changes nothing in
-  /// Photos or the review store. Add `--as-of 2026-12-05T18:00:00Z` to see the summary for an earlier day, and
-  /// `--appearance light` (or `dark`) to draw in the other appearance.
+  /// Development aid: `open PhotoDeFrigifier.app --args --snapshot <folder>` draws the app into PNGs (the app
+  /// drawing its own views, so no screen-recording permission is needed) and quits. Changes nothing in Photos
+  /// or the review store. It writes:
+  /// - `window-<size>.png`: the main window at three sizes (its size is put back afterwards), plus
+  ///   `album-picker.png` and `summary-to-deletions.png`, the sheets as they open over it.
+  /// - `review.png`, `summary.png`, `progress.png` and `progress-720x700.png`: the review screen, Today's
+  ///   Summary and the Progress page on their own, drawn off screen at twice the size so they're sharp on any
+  ///   display. These are the ones the README uses.
+  /// Options:
+  /// - `--as-of 2026-12-05T18:00:00Z`: treat that as today, to see the tally and summary for an earlier day.
+  /// - `--appearance light` (or `dark`): draw in that appearance.
+  /// - `--album "<title>"`: work through that album, and name no other album on the review screen. This is
+  ///   how a picture is made without showing the rest of the library.
+  /// - `--photo <number or file name>`: with `--album`, the photo to show (numbered as in the contact sheet).
+  /// - `--contact-sheet yes`: with `--album`, also draw its photos as numbered grids to choose from.
+  /// - `--scale 1`: draw the off-screen pictures at their plain size instead of twice it.
   private func writeSnapshots(to folder: URL) async {
     try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     let args = CommandLine.arguments
-    if let i = args.firstIndex(of: "--appearance"), i + 1 < args.count {
-      NSApp.appearance = NSAppearance(named: args[i + 1] == "light" ? .aqua : .darkAqua)
+    func value(_ flag: String) -> String? {
+      args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+    }
+    func giveUp(_ why: String) {
+      try? (why + "\n").write(to: folder.appendingPathComponent("snapshot-problem.txt"), atomically: true, encoding: .utf8)
+      NSApp.terminate(nil)
+    }
+    if let appearance = value("--appearance") {
+      NSApp.appearance = NSAppearance(named: appearance == "light" ? .aqua : .darkAqua)
+    }
+    let scale = CGFloat(min(max(value("--scale").flatMap(Double.init) ?? 2, 1), 3))
+    if let title = value("--album") {
+      let matches = library.albumByID.values.filter { $0.title.compare(title, options: .caseInsensitive) == .orderedSame }
+      guard let album = matches.min(by: { $0.path < $1.path }) else {
+        return giveUp("No album called “\(title)”. The albums are:\n" + library.pickableAlbums.map(\.path).sorted().joined(separator: "\n"))
+      }
+      onlyAlbumShown = album
+      select(.album(id: album.id, title: album.title))
+      let members = library.memberIDs(of: album.id).filter { library.summaryByID[$0] != nil }
+      if args.contains("--contact-sheet") { await writeContactSheets(of: members, to: folder) }
+      if members.isEmpty { return giveUp("“\(album.title)” has no photos to show.") }
+      if let which = value("--photo") {
+        let byNumber = Int(which).flatMap { members.indices.contains($0 - 1) ? members[$0 - 1] : nil }
+        let chosen = byNumber ?? members.first {
+          library.filename($0)?.compare(which, options: .caseInsensitive) == .orderedSame
+        }
+        guard let chosen else { return giveUp("“\(album.title)” has no photo “\(which)”.") }
+        jump(to: chosen)
+      } else if current == nil, let first = members.first {
+        jump(to: first)
+      }
     }
     try? await Task.sleep(for: .seconds(2))
     guard let window = reviewWindow else {
@@ -295,13 +337,9 @@ final class ReviewModel {
     for size in [CGSize(width: 1440, height: 900), CGSize(width: 1100, height: 760), CGSize(width: 860, height: 640)] {
       window.setContentSize(size)
       try? await Task.sleep(for: .seconds(2))
-      guard let view = window.contentView?.superview ?? window.contentView,
-        let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)
-      else { continue }
-      view.cacheDisplay(in: view.bounds, to: rep)
-      if let png = rep.representation(using: .png, properties: [:]) {
-        try? png.write(to: folder.appendingPathComponent("window-\(Int(size.width))x\(Int(size.height)).png"))
-      }
+      Self.snapshot(
+        window.contentView?.superview ?? window.contentView,
+        to: folder.appendingPathComponent("window-\(Int(size.width))x\(Int(size.height)).png"))
     }
     window.setFrame(original, display: false)
     // The album picker, as a sheet (read-only: opening it changes nothing).
@@ -312,36 +350,106 @@ final class ReviewModel {
       showAlbumPicker = false
       try? await Task.sleep(for: .milliseconds(700))
     }
-    // Today's summary, as a sheet, then the hand-over from it to the delete review (also read-only to open).
+    // Today's summary, as a sheet, and the hand-over from it to the delete review (also read-only to open).
     showSummary = true
     try? await Task.sleep(for: .seconds(2))
-    Self.snapshot(window.attachedSheet?.contentView, to: folder.appendingPathComponent("summary.png"))
     openFromSummary { self.showDeleteReview = true }
     try? await Task.sleep(for: .seconds(3))
     Self.snapshot(window.attachedSheet?.contentView, to: folder.appendingPathComponent("summary-to-deletions.png"))
     showDeleteReview = false
     try? await Task.sleep(for: .milliseconds(700))
-    // The Progress window.
-    openProgressWindow?()
-    try? await Task.sleep(for: .seconds(2))
-    if let progress = NSApp.windows.first(where: { $0.title == "Progress" }) {
-      // macOS remembers this window's size between launches, so put it back afterwards.
-      let opened = progress.frame
-      defer { progress.setFrame(opened, display: false) }
-      // Tall enough to see the whole page, then small with one day's details showing as if pointed at.
-      for (size, pointing) in [(CGSize(width: 980, height: 1500), false), (CGSize(width: 720, height: 700), true)] {
-        chartHighlight = pointing ? (asOf ?? .now) : nil
-        progress.setContentSize(size)
-        try? await Task.sleep(for: .seconds(1))
-        Self.snapshot(
-          progress.contentView?.superview ?? progress.contentView,
-          to: folder.appendingPathComponent("progress-\(Int(size.width))x\(Int(size.height)).png"))
-      }
-      chartHighlight = nil
-    }
+    // The pictures: each view on its own, off screen.
+    await picture(
+      ReviewView(), size: CGSize(width: 1120, height: 760), scale: scale, wait: .seconds(5),
+      to: folder.appendingPathComponent("review.png"))
+    await picture(SummarySheet(), scale: scale, to: folder.appendingPathComponent("summary.png"))
+    // The whole Progress page, however long; then small, with one day's details showing as if pointed at.
+    await picture(ProgressWindow().frame(width: 940), scale: scale, to: folder.appendingPathComponent("progress.png"))
+    chartHighlight = asOf ?? .now
+    await picture(
+      ProgressWindow(), size: CGSize(width: 720, height: 700), scale: scale,
+      to: folder.appendingPathComponent("progress-720x700.png"))
+    chartHighlight = nil
     NSApp.terminate(nil)
   }
 
+  /// Draws a view into a PNG from a window of its own that never comes on screen. The window claims a backing
+  /// store `scale` times the size of the view, so the picture is as sharp on a plain display as on a Retina
+  /// one, and the view is told it's in the front window, so its buttons keep their colour. Without `size` the
+  /// view is drawn at the size it asks for. `wait` is how long it gets to load (a photo, say) before it's drawn.
+  private func picture(
+    _ view: some View, size: CGSize? = nil, scale: CGFloat, wait: Duration = .seconds(1), to url: URL
+  ) async {
+    let host = NSHostingView(rootView: view.environment(self).environment(library).environment(\.appearsActive, true))
+    let window = PictureWindow(
+      contentRect: NSRect(origin: NSPoint(x: -20000, y: -20000), size: size ?? host.fittingSize),
+      styleMask: [.borderless], backing: .buffered, defer: false)
+    window.scale = scale
+    window.isReleasedWhenClosed = false
+    window.appearance = NSApp.appearance
+    window.contentView = host
+    window.orderFrontRegardless()
+    try? await Task.sleep(for: wait)
+    Self.snapshot(host, to: url)
+    window.close()
+  }
+
+  /// The album's photos as numbered grids (`contact-sheet-1.png`, …) and a list (`contact-sheet.txt`), for
+  /// choosing which one a picture should show. These show the user's photos: they're for looking at, not sharing.
+  private func writeContactSheets(of ids: [String], to folder: URL) async {
+    let perSheet = 40
+    let columns = 8
+    let cell: CGFloat = 200
+    let label: CGFloat = 22
+    let gap: CGFloat = 8
+    var list = ""
+    for (index, id) in ids.enumerated() {
+      let a = library.summaryByID[id]
+      let date = a?.creationDate.map { $0.formatted(.iso8601.year().month().day()) } ?? "no date"
+      list += "\(index + 1)\t\(library.filename(id) ?? "?")\t\(date)\t\(a?.pixelWidth ?? 0)x\(a?.pixelHeight ?? 0)\t\(a.map { "\($0.kind)" } ?? "")\n"
+    }
+    try? list.write(to: folder.appendingPathComponent("contact-sheet.txt"), atomically: true, encoding: .utf8)
+    for (sheet, start) in stride(from: 0, to: min(ids.count, perSheet * 8), by: perSheet).enumerated() {
+      let shown = Array(ids[start..<min(start + perSheet, ids.count)])
+      var images: [NSImage?] = []
+      for id in shown {
+        images.append(await library.image(for: id, size: CGSize(width: cell * 2, height: cell * 2), fast: false))
+      }
+      let rows = (shown.count + columns - 1) / columns
+      let width = CGFloat(columns) * (cell + gap) + gap
+      let height = CGFloat(rows) * (cell + label + gap) + gap
+      guard
+        let rep = NSBitmapImageRep(
+          bitmapDataPlanes: nil, pixelsWide: Int(width), pixelsHigh: Int(height), bitsPerSample: 8, samplesPerPixel: 4,
+          hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+        let context = NSGraphicsContext(bitmapImageRep: rep)
+      else { continue }
+      NSGraphicsContext.saveGraphicsState()
+      NSGraphicsContext.current = context
+      NSColor.black.setFill()
+      NSRect(x: 0, y: 0, width: width, height: height).fill()
+      for (n, image) in images.enumerated() {
+        let x = gap + CGFloat(n % columns) * (cell + gap)
+        let top = gap + CGFloat(n / columns) * (cell + label + gap)
+        let box = NSRect(x: x, y: height - top - cell, width: cell, height: cell)
+        if let image, image.size.width > 0, image.size.height > 0 {
+          let fit = min(cell / image.size.width, cell / image.size.height)
+          let drawn = NSSize(width: image.size.width * fit, height: image.size.height * fit)
+          image.draw(
+            in: NSRect(x: box.midX - drawn.width / 2, y: box.midY - drawn.height / 2, width: drawn.width, height: drawn.height))
+        }
+        let name = "\(start + n + 1)  \(library.filename(shown[n]) ?? "?")" as NSString
+        name.draw(
+          in: NSRect(x: x, y: box.minY - label, width: cell, height: label - 4),
+          withAttributes: [.font: NSFont.boldSystemFont(ofSize: 12), .foregroundColor: NSColor.white])
+      }
+      NSGraphicsContext.restoreGraphicsState()
+      try? rep.representation(using: .png, properties: [:])?.write(
+        to: folder.appendingPathComponent("contact-sheet-\(sheet + 1).png"))
+    }
+  }
+
+  /// Draws a view into a PNG, at the scale of the window it's in.
   private static func snapshot(_ view: NSView?, to url: URL) {
     guard let view, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
     view.cacheDisplay(in: view.bounds, to: rep)
@@ -351,13 +459,17 @@ final class ReviewModel {
     guard
       let flat = NSBitmapImageRep(
         bitmapDataPlanes: nil, pixelsWide: rep.pixelsWide, pixelsHigh: rep.pixelsHigh, bitsPerSample: 8,
-        samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
-      let context = NSGraphicsContext(bitmapImageRep: flat)
+        samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
     else {
       try? rep.representation(using: .png, properties: [:])?.write(to: url)
       return
     }
+    // The size in points has to be set before the context is made, or a 2x picture is drawn into one corner.
     flat.size = rep.size
+    guard let context = NSGraphicsContext(bitmapImageRep: flat) else {
+      try? rep.representation(using: .png, properties: [:])?.write(to: url)
+      return
+    }
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = context
     view.effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -369,7 +481,6 @@ final class ReviewModel {
     try? flat.representation(using: .png, properties: [:])?.write(to: url)
   }
 
-  /// Closes today's summary and then does `next` (which opens another sheet), once the first has gone.
   func openFromSummary(_ next: @escaping @MainActor () -> Void) {
     showSummary = false
     Task {
@@ -584,7 +695,7 @@ final class ReviewModel {
       return
     }
     currentFilename = library.filename(id)
-    currentAlbums = library.albums(containing: id)
+    currentAlbums = albumsToShow(for: id)
     currentKeywords = keywordCache[id]
     guard currentKeywords == nil, !keywordsUnavailable else { return }
     // Asking Photos takes a moment, so wait until the photo has been on screen briefly (skipping fast is free).
@@ -603,7 +714,13 @@ final class ReviewModel {
   }
 
   func refreshAlbumsForCurrent() {
-    if let id = currentID { currentAlbums = library.albums(containing: id) }
+    if let id = currentID { currentAlbums = albumsToShow(for: id) }
+  }
+
+  private func albumsToShow(for id: String) -> [AlbumRef] {
+    let albums = library.albums(containing: id)
+    guard let only = onlyAlbumShown else { return albums }
+    return albums.filter { $0.id == only.id }
   }
 
   // MARK: Review actions
@@ -787,6 +904,7 @@ final class ReviewModel {
 
   /// Up to five albums for ⌥1–⌥5 and the top of the picker: ones you used, newest first, then seeds.
   var recentAlbums: [AlbumRef] {
+    if let only = onlyAlbumShown { return [only] }
     var out: [AlbumRef] = []
     var seen = Set<String>()
     for id in recentAlbumEntries.map(\.id) + seedAlbumIDs where seen.insert(id).inserted {
@@ -1211,4 +1329,12 @@ final class ReviewModel {
     }
     return true
   }
+}
+
+
+/// A window for drawing a view into a picture (see `ReviewModel.picture`): it claims the backing store of a
+/// sharper display than the real one, which is what SwiftUI goes by when it draws.
+private final class PictureWindow: NSWindow {
+  var scale: CGFloat = 2
+  override var backingScaleFactor: CGFloat { scale }
 }

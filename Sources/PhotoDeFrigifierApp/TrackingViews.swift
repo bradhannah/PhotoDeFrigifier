@@ -335,7 +335,7 @@ struct SummarySheet: View {
       Divider()
 
       VStack(alignment: .leading, spacing: 4) {
-        Text("Library reviewed").font(.headline)
+        Text("Reviewed so far").font(.headline)
         Text(librarySentence(all)).font(.title3)
         Text(remainingSentence(all)).foregroundStyle(.secondary)
         if let extras = Wording.extras(day.extras) {
@@ -368,16 +368,11 @@ struct SummarySheet: View {
     return parts.isEmpty ? nil : parts.joined(separator: ", ")
   }
 
-  /// The share of the library reviewed before today's first-time reviews, and now.
-  private func before(_ all: ProgressReport) -> Double {
-    guard all.libraryCount > 0 else { return 0 }
-    return Double(max(all.reviewedInLibrary - model.firstReviewsToday, 0)) / Double(all.libraryCount)
-  }
-
+  /// The share reviewed before today's first-time reviews, and now.
   private func librarySentence(_ all: ProgressReport) -> String {
-    let was = Wording.percent(before(all))
+    let was = Wording.percent(all.fractionReviewed(before: model.firstReviewsToday))
     let now = Wording.percent(all.fractionReviewed)
-    return was == now ? "\(now) so far" : "\(was) before today, \(now) now"
+    return was == now ? "\(now) of your photos" : "\(was) before today, \(now) now"
   }
 
   private func remainingSentence(_ all: ProgressReport) -> String {
@@ -401,7 +396,7 @@ struct SummarySheet: View {
           .map { "\($0.0.title) \($0.1.formatted())" }.joined(separator: " · "))
     }
     lines.append(
-      "Library reviewed: \(librarySentence(all)) (\(all.reviewedInLibrary.formatted()) of \(all.libraryCount.formatted()))")
+      "Reviewed so far: \(librarySentence(all)) (\(Wording.photos(all.tally.total)))")
     lines.append(remainingSentence(all))
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
@@ -444,7 +439,7 @@ struct ProgressWindow: View {
           Text("Reviewed").font(.headline).foregroundStyle(.secondary)
           Text(Wording.percent(report.fractionReviewed))
             .font(.system(size: 64, weight: .bold, design: .rounded)).monospacedDigit()
-          Text("\(report.reviewedInLibrary.formatted()) of \(Wording.photos(report.libraryCount)) in your library")
+          Text(Wording.photos(report.tally.total))
             .foregroundStyle(.secondary)
         }
         Spacer(minLength: 0)
@@ -460,7 +455,10 @@ struct ProgressWindow: View {
         }
       }
       ProgressView(value: report.fractionReviewed)
-        .accessibilityLabel("Library reviewed")
+        .accessibilityLabel("Share of your photos reviewed")
+        .help(
+          "\(report.tally.total.formatted()) reviewed and \(report.notReviewed.formatted()) still to review. A photo keeps counting as reviewed after it's deleted or hidden."
+        )
     }
   }
 
@@ -501,7 +499,7 @@ struct ProgressWindow: View {
       Text(
         "Each photo counts once, under where it stands now."
           + (report.goneFromLibrary > 0
-            ? " \(Wording.photos(report.goneFromLibrary)) reviewed earlier \(report.goneFromLibrary == 1 ? "is" : "are") no longer in the library."
+            ? " \(report.goneFromLibrary.formatted()) of them \(report.goneFromLibrary == 1 ? "has" : "have") since been deleted or hidden, and still count\(report.goneFromLibrary == 1 ? "s" : "") as reviewed."
             : "")
       )
       .font(.footnote).foregroundStyle(.secondary).padding(.top, 2)
